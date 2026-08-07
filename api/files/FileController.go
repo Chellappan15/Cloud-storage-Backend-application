@@ -7,6 +7,7 @@ import (
 	database "cloud-storage/dbconnect"
 	"cloud-storage/queries"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -140,4 +141,54 @@ func FileAccessHandler(w http.ResponseWriter, r *http.Request) {
 		"File access granted successfully",
 		nil,
 	)
+}
+
+func FileDeletehandler(w http.ResponseWriter, r *http.Request) {
+	// Authenticate user
+	auth_token := r.Header.Get("auth-token")
+	if auth_token == "" {
+		models.JSONResponse(w, http.StatusNoContent, false, "Please login to authenticate yourself", nil)
+		return
+	}
+	userMail, authenticateUser, token_err := users.UserTokenValidator(r.Header.Get("auth-token"))
+	if !authenticateUser {
+		models.JSONResponse(w, http.StatusUnauthorized, false, "Error authenticating. Kindly log in again.", nil)
+		return
+	}
+	if token_err != nil {
+		models.JSONResponse(w, http.StatusUnauthorized, false, token_err.Error(), nil)
+		return
+	}
+
+	var userId int
+	var password string
+	err := database.DbConfig.DB.QueryRow(queries.UserFind(), userMail).Scan(&userId, &password)
+	if err != nil {
+		models.JSONResponse(w, http.StatusUnauthorized, false, "User not found", nil)
+		return
+	}
+
+	var FileId models.FileDeleteDetails
+	json.NewDecoder(r.Body).Decode(&FileId)
+	fmt.Println(userId, FileId)
+	var fileDetails models.PartialUserFileDetails
+	err = database.DbConfig.DB.QueryRow(queries.CheckFileExist(), userId, FileId.Id).Scan(&fileDetails.ID, &fileDetails.FileName, &fileDetails.FileLocation)
+	if err != nil {
+		models.JSONResponse(w, http.StatusBadRequest, false, "Requested file doesn't exist", nil)
+		return
+	}
+
+	err = maincontroller.DeleteFile(fileDetails)
+	if err != nil {
+		models.JSONResponse(w, http.StatusUnauthorized, false, "Error deleting the file", nil)
+		return
+	}
+
+	_, err = database.DbConfig.DB.Exec(queries.RemoveFileEntry(), fileDetails.ID)
+	if err != nil {
+		models.JSONResponse(w, http.StatusConflict, false, "Error updating database", nil)
+		return
+	}
+
+	models.JSONResponse(w, http.StatusContinue, true, "File deleted successfully!", nil)
 }

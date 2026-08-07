@@ -19,7 +19,7 @@ func main() {
 	})
 
 	server := &http.Server{
-		Addr:    ":8081",
+		Addr:    ":8085",
 		Handler: router,
 	}
 	database.ConnectToDB()

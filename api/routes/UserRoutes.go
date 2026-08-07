@@ -15,4 +15,5 @@ func RegisterRoutes(router *http.ServeMux) {
 	router.HandleFunc("GET /user/files", maincontroller.FetchDetails)
 	router.HandleFunc("POST /user/fileupload", fileController.FileUploadHandler)
 	router.HandleFunc("POST /user/fileaccess", fileController.FileAccessHandler)
+	router.HandleFunc("POST /user/deletefile", fileController.FileDeletehandler)
 }

@@ -13,6 +13,9 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"time"
+
+	"cloud.google.com/go/storage"
 )
 
 // For file upload to firebase
@@ -64,6 +67,7 @@ func FileUpload(fileDetails models.FileDetails) (success bool, err error) {
 
 // Continuation of file upload function to mysql storage
 func UpdateDatabase(data models.FileUploadDetails) (bool, error) {
+	url, _ := GenerateSignedURL(data.CloudObject)
 	file_size := models.FileSizeMB(data.FileSize)
 	_, err := database.DbConfig.DB.Exec(
 		queries.FileUploadQuery(),
@@ -72,11 +76,38 @@ func UpdateDatabase(data models.FileUploadDetails) (bool, error) {
 		data.CloudObject,
 		data.FileType,
 		file_size,
+		url,
 	)
 	if err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// Function to get a SignedURL
+func GenerateSignedURL(cloud_object string) (string, string) {
+	// ctx := context.Background()
+	url, err := firebaseStorageInitializer.FirebaseStorageInstance.Storage.Bucket("cloud-storage-27705.firebasestorage.app").SignedURL(
+		cloud_object,
+		&storage.SignedURLOptions{
+			Scheme:  storage.SigningSchemeV4,
+			Method:  "GET",
+			Expires: time.Now().Add(60 * time.Minute),
+		},
+	)
+	if err != nil {
+		return "", "Error creating a url"
+	}
+	return url, ""
+}
+
+// Function to delete a file from firebase
+func DeleteFile(details models.PartialUserFileDetails) error {
+	err := firebaseStorageInitializer.FirebaseStorageInstance.Storage.Bucket("cloud-storage-27705.firebasestorage.app").Object(details.FileLocation).Delete(context.Background())
+	if err != nil {
+		return err
+	}
+	return nil
 }
 
 // Function for folder creation in both mysql and firebase

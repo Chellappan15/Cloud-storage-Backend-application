@@ -26,6 +26,16 @@ type UserFolderDetails struct {
 	FolderName string `json:"folderName"`
 }
 
+type FileDeleteDetails struct {
+	Id int `json:"file_id"`
+}
+
+type PartialUserFileDetails struct {
+	ID           int
+	FileName     string
+	FileLocation string
+}
+
 type FilesAndFolders struct {
 	Files   []UserFilesDetails  `json:"files"`
 	Folders []UserFolderDetails `json:"folders"`

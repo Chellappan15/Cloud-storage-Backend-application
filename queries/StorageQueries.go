@@ -1,7 +1,7 @@
 package queries
 
 func FileUploadQuery() string {
-	return "INSERT INTO UPLOADED_DATA (file_name, uploaded_by, file_location, file_type, file_size) VALUES(?, ?, ?, ?, ?)"
+	return "INSERT INTO UPLOADED_DATA (file_name, uploaded_by, file_location, file_type, file_size, signedURLForDownload) VALUES(?, ?, ?, ?, ?, ?)"
 }
 
 func FileAccessQuery() string {
@@ -22,4 +22,12 @@ func UserFiles() string {
 
 func UserFolders() string {
 	return "SELECT id, folder_name FROM FOLDERS WHERE created_by = ?"
+}
+
+func CheckFileExist() string {
+	return "SELECT f.id, f.file_name, f.file_location FROM UPLOADED_DATA AS f INNER JOIN users AS u where f.uploaded_by = ? and f.id = ?"
+}
+
+func RemoveFileEntry() string {
+	return "DELETE FROM UPLOADED_DATA WHERE id = ?"
 }
