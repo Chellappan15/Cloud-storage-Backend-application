@@ -5,7 +5,12 @@ func FileUploadQuery() string {
 }
 
 func FileAccessQuery() string {
-	return "INSERT INTO FILE_ACCESS VALUES (?, ?, ?)"
+	return `INSERT INTO FILE_ACCESS
+		SELECT owner.id, recipient.id, f.id
+		FROM UPLOADED_DATA AS f
+		JOIN users AS owner ON owner.id = f.uploaded_by
+		JOIN users AS recipient ON recipient.email = ? AND recipient.id <> owner.id
+		WHERE owner.email = ? AND f.id = ?`
 }
 
 func FolderPresentCheckQuery() string {
@@ -25,9 +30,17 @@ func UserFolders() string {
 }
 
 func CheckFileExist() string {
-	return "SELECT f.id, f.file_name, f.file_location FROM UPLOADED_DATA AS f INNER JOIN users AS u where f.uploaded_by = ? and f.id = ?"
+	return "SELECT f.id, f.file_name, f.file_location FROM UPLOADED_DATA AS f WHERE f.uploaded_by = ? and f.id = ?"
+}
+
+func CheckFileExistUsingFilePath() string {
+	return "SELECT f.id, f.file_name, f.file_location FROM UPLOADED_DATA AS f WHERE f.uploaded_by = ? and f.file_location = ?"
 }
 
 func RemoveFileEntry() string {
-	return "DELETE FROM UPLOADED_DATA WHERE id = ?"
+	return "DELETE FROM UPLOADED_DATA WHERE id = ? AND uploaded_by = ?"
+}
+
+func AddToCleanup() string {
+	return "INSERT INTO clean_up (user_id, object_key) VALUES (? , ?)"
 }

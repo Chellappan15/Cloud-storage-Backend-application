@@ -1,12 +1,11 @@
 package users
 
 import (
-	"log"
+	"errors"
 	"os"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/joho/godotenv"
 )
 
 type CustomClaims struct {
@@ -15,11 +14,10 @@ type CustomClaims struct {
 }
 
 func UserTokenGenerator(username string) (string, error) {
-	err := godotenv.Load()
-	if err != nil {
-		log.Fatalf("Error loading .env file")
+	secret := os.Getenv("JWT_SIGNING_STRING")
+	if secret == "" {
+		return "", errors.New("missing JWT signing key")
 	}
-	JWT_SIGNING_STRING := os.Getenv("JWT_SIGNING_STRING")
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, CustomClaims{
 		Username: username,
 		RegisteredClaims: jwt.RegisteredClaims{
@@ -29,7 +27,7 @@ func UserTokenGenerator(username string) (string, error) {
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
 	})
-	tokenString, err := token.SignedString([]byte(JWT_SIGNING_STRING))
+	tokenString, err := token.SignedString([]byte(secret))
 	if err != nil {
 		return "", err
 	}

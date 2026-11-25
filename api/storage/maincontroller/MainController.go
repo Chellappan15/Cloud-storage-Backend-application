@@ -7,8 +7,10 @@ import (
 	database "cloud-storage/dbconnect"
 	"cloud-storage/queries"
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -16,53 +18,78 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
+	"github.com/go-sql-driver/mysql"
 )
 
-// For file upload to firebase
-func FileUpload(fileDetails models.FileDetails) (success bool, err error) {
+func FileUpload(fileDetails models.FileDetails) (bool, error) {
 	var userDetails models.UserDetails
-
-	dbErr := database.DbConfig.DB.QueryRow(
+	if err := database.DbConfig.DB.QueryRow(
 		queries.UserDetailFind(),
 		fileDetails.Usermail,
-	).Scan(
-		&userDetails.Name,
-		&userDetails.Email,
-		&userDetails.ID,
-	)
-
-	if dbErr != nil {
-		return false, err
+	).Scan(&userDetails.Name, &userDetails.Email, &userDetails.ID); err != nil {
+		return false, fmt.Errorf("look up upload owner: %w", err)
 	}
 
-	var cloud_object string
-	if fileDetails.Path != "" {
-		cloud_object = userDetails.Name + "/" + fileDetails.Path + fileDetails.FileName
-	} else {
-		cloud_object = userDetails.Name + "/" + fileDetails.FileName
-	}
-	writer := firebaseStorageInitializer.FirebaseStorageInstance.Storage.Bucket("cloud-storage-27705.firebasestorage.app").Object(cloud_object).NewWriter(context.Background())
+	objectKey := fmt.Sprintf("users/%d/%s", userDetails.ID, rand.Text())
+	bucket := firebaseStorageInitializer.FirebaseStorageInstance.Storage.Bucket("cloud-storage-27705.firebasestorage.app")
+	object := bucket.Object(objectKey)
 
-	_, err = io.Copy(writer, *fileDetails.FileReader)
-	if err != nil {
-		fmt.Println("Error uploading the file: ", err)
-		return false, err
+	uploadContext, cancelUpload := context.WithCancel(context.Background())
+	defer cancelUpload()
+	writer := object.If(storage.Conditions{DoesNotExist: true}).NewWriter(uploadContext)
+	if _, err := io.Copy(writer, *fileDetails.FileReader); err != nil {
+		return false, fmt.Errorf("write upload %q: %w", objectKey, err)
+	}
+	if err := writer.Close(); err != nil {
+		return false, fmt.Errorf("finalize upload %q: %w", objectKey, err)
 	}
 
-	done, err := UpdateDatabase(models.FileUploadDetails{
-		CloudObject: cloud_object,
+	_, insertErr := UpdateDatabase(models.FileUploadDetails{
+		CloudObject: objectKey,
 		UserID:      userDetails.ID,
 		FileName:    fileDetails.FileName,
 		FileType:    fileDetails.FileType,
 		FileSize:    fileDetails.FileSize,
 	})
-	if done {
-		fmt.Println("File uploaded successfully")
-		writer.Close()
+	if insertErr == nil {
 		return true, nil
-	} else {
-		return false, err
 	}
+
+	recoveryContext, cancelRecovery := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelRecovery()
+	var storedFile models.PartialUserFileDetails
+	readErr := database.DbConfig.DB.QueryRowContext(
+		recoveryContext, queries.CheckFileExistUsingFilePath(), userDetails.ID, objectKey,
+	).Scan(&storedFile.ID, &storedFile.FileName, &storedFile.FileLocation)
+	if readErr == nil {
+		return true, nil
+	}
+
+	uploadErr := fmt.Errorf("save metadata for %q: %w", objectKey, insertErr)
+	if !errors.Is(readErr, sql.ErrNoRows) {
+		uploadErr = errors.Join(uploadErr, fmt.Errorf("check saved metadata: %w", readErr))
+	}
+
+	// MySQL data and integrity errors explicitly reject the insert.
+	var serverError *mysql.MySQLError
+	if errors.Is(readErr, sql.ErrNoRows) && errors.As(insertErr, &serverError) {
+		stateClass := string(serverError.SQLState[:2])
+		if stateClass == "22" || stateClass == "23" {
+			deleteErr := object.If(storage.Conditions{GenerationMatch: writer.Attrs().Generation}).Delete(recoveryContext)
+			if deleteErr == nil || errors.Is(deleteErr, storage.ErrObjectNotExist) {
+				return false, uploadErr
+			}
+			uploadErr = errors.Join(uploadErr, fmt.Errorf("delete orphaned object: %w", deleteErr))
+		}
+	}
+
+	// Give the queue insert its own deadline even if the lookup or delete timed out.
+	queueContext, cancelQueue := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelQueue()
+	if _, err := database.DbConfig.DB.ExecContext(queueContext, queries.AddToCleanup(), userDetails.ID, objectKey); err != nil {
+		return false, errors.Join(uploadErr, fmt.Errorf("queue cleanup for user %d, object %q: %w", userDetails.ID, objectKey, err))
+	}
+	return false, uploadErr
 }
 
 // Continuation of file upload function to mysql storage
@@ -104,10 +131,10 @@ func GenerateSignedURL(cloud_object string) (string, string) {
 // Function to delete a file from firebase
 func DeleteFile(details models.PartialUserFileDetails) error {
 	err := firebaseStorageInitializer.FirebaseStorageInstance.Storage.Bucket("cloud-storage-27705.firebasestorage.app").Object(details.FileLocation).Delete(context.Background())
-	if err != nil {
-		return err
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		return nil
 	}
-	return nil
+	return err
 }
 
 // Function for folder creation in both mysql and firebase

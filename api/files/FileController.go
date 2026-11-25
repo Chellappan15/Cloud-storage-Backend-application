@@ -6,10 +6,12 @@ import (
 	"cloud-storage/api/users"
 	database "cloud-storage/dbconnect"
 	"cloud-storage/queries"
+	"database/sql"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -19,7 +21,7 @@ func FileUploadHandler(w http.ResponseWriter, r *http.Request) {
 	// Authenticate user
 	auth_token := r.Header.Get("auth-token")
 	if auth_token == "" {
-		models.JSONResponse(w, http.StatusNoContent, false, "Please login to authenticate yourself", nil)
+		models.JSONResponse(w, http.StatusUnauthorized, false, "Please login to authenticate yourself", nil)
 		return
 	}
 	userMail, authenticateUser, token_err := users.UserTokenValidator(r.Header.Get("auth-token"))
@@ -33,9 +35,16 @@ func FileUploadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// File upload
-	err := r.ParseMultipartForm(10 << 20)
-	if err != nil {
-		models.JSONResponse(w, http.StatusBadRequest, false, err.Error(), nil)
+	const maxUploadSize = 10 << 20
+	// Leave room for multipart headers and fields in the request body.
+	r.Body = http.MaxBytesReader(w, r.Body, maxUploadSize+(64<<10))
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		var sizeError *http.MaxBytesError
+		if errors.As(err, &sizeError) {
+			models.JSONResponse(w, http.StatusRequestEntityTooLarge, false, "Upload exceeds the 10 MiB limit", nil)
+			return
+		}
+		models.JSONResponse(w, http.StatusBadRequest, false, "Invalid multipart upload", nil)
 		return
 	}
 	var path string = r.FormValue("path")
@@ -45,6 +54,16 @@ func FileUploadHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	if handler.Size > maxUploadSize {
+		models.JSONResponse(w, http.StatusRequestEntityTooLarge, false, "Upload exceeds the 10 MiB limit", nil)
+		return
+	}
+
+	mediaType, _, err := mime.ParseMediaType(handler.Header.Get("Content-Type"))
+	_, fileType, hasSubtype := strings.Cut(mediaType, "/")
+	if err != nil || !hasSubtype || fileType == "" {
+		fileType = "octet-stream"
+	}
 	file_reader := io.Reader(file)
 	done, err := maincontroller.FileUpload(models.FileDetails{
 		FileReader:    &file_reader,
@@ -53,7 +72,7 @@ func FileUploadHandler(w http.ResponseWriter, r *http.Request) {
 		Usermail:      userMail,
 		Path:          path,
 		FileSize:      handler.Size,
-		FileType:      strings.Split(handler.Header.Get("Content-Type"), "/")[1],
+		FileType:      fileType,
 	})
 	if done {
 		models.JSONResponse(w, http.StatusOK, true, "File uploaded successfully", nil)
@@ -68,7 +87,7 @@ func FileAccessHandler(w http.ResponseWriter, r *http.Request) {
 	// Authenticate user
 	auth_token := r.Header.Get("auth-token")
 	if auth_token == "" {
-		models.JSONResponse(w, http.StatusNoContent, false, "Please login to authenticate yourself", nil)
+		models.JSONResponse(w, http.StatusUnauthorized, false, "Please login to authenticate yourself", nil)
 		return
 	}
 	userMail, authenticateUser, token_err := users.UserTokenValidator(r.Header.Get("auth-token"))
@@ -87,44 +106,19 @@ func FileAccessHandler(w http.ResponseWriter, r *http.Request) {
 		FileId               int    `json:"fileId"`
 	}
 	var accessToBeProvided Username
-	json.NewDecoder(r.Body).Decode(&accessToBeProvided)
-
-	if accessToBeProvided.AccessNeededUserMail == "" {
-		models.JSONResponse(
-			w,
-			http.StatusBadRequest,
-			false,
-			"Please provide a valid user to grant access to",
-			nil,
-		)
+	if err := json.NewDecoder(r.Body).Decode(&accessToBeProvided); err != nil {
+		models.JSONResponse(w, http.StatusBadRequest, false, "Invalid request body", nil)
+		return
+	}
+	recipientEmail := strings.TrimSpace(accessToBeProvided.AccessNeededUserMail)
+	if recipientEmail == "" || accessToBeProvided.FileId <= 0 {
+		models.JSONResponse(w, http.StatusBadRequest, false, "A recipient and valid file ID are required", nil)
 		return
 	}
 
-	rows, err := database.DbConfig.DB.Query(
-		queries.BulkUserFindQuery(),
-		accessToBeProvided.AccessNeededUserMail,
-		userMail,
-	)
+	result, err := database.DbConfig.DB.ExecContext(r.Context(), queries.FileAccessQuery(), recipientEmail, userMail, accessToBeProvided.FileId)
 	if err != nil {
-		log.Fatal(err)
-	}
-	defer rows.Close()
-
-	var userIDs []int
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
-			log.Fatal(err)
-		}
-		userIDs = append(userIDs, id)
-	}
-
-	if err := rows.Err(); err != nil {
-		log.Fatal(err)
-	}
-
-	_, err = database.DbConfig.DB.Exec(queries.FileAccessQuery(), userIDs[0], userIDs[1], accessToBeProvided.FileId)
-	if err != nil {
+		log.Printf("Grant file access: %v", err)
 		models.JSONResponse(
 			w,
 			http.StatusInternalServerError,
@@ -132,6 +126,16 @@ func FileAccessHandler(w http.ResponseWriter, r *http.Request) {
 			"Error adding file access",
 			nil,
 		)
+		return
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		log.Printf("Read file access result: %v", err)
+		models.JSONResponse(w, http.StatusInternalServerError, false, "Could not confirm file access", nil)
+		return
+	}
+	if affected == 0 {
+		models.JSONResponse(w, http.StatusNotFound, false, "File or recipient unavailable", nil)
 		return
 	}
 	models.JSONResponse(
@@ -147,7 +151,7 @@ func FileDeletehandler(w http.ResponseWriter, r *http.Request) {
 	// Authenticate user
 	auth_token := r.Header.Get("auth-token")
 	if auth_token == "" {
-		models.JSONResponse(w, http.StatusNoContent, false, "Please login to authenticate yourself", nil)
+		models.JSONResponse(w, http.StatusUnauthorized, false, "Please login to authenticate yourself", nil)
 		return
 	}
 	userMail, authenticateUser, token_err := users.UserTokenValidator(r.Header.Get("auth-token"))
@@ -168,27 +172,33 @@ func FileDeletehandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var FileId models.FileDeleteDetails
-	json.NewDecoder(r.Body).Decode(&FileId)
-	fmt.Println(userId, FileId)
-	var fileDetails models.PartialUserFileDetails
-	err = database.DbConfig.DB.QueryRow(queries.CheckFileExist(), userId, FileId.Id).Scan(&fileDetails.ID, &fileDetails.FileName, &fileDetails.FileLocation)
-	if err != nil {
-		models.JSONResponse(w, http.StatusBadRequest, false, "Requested file doesn't exist", nil)
+	var request models.FileDeleteDetails
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Id <= 0 {
+		models.JSONResponse(w, http.StatusBadRequest, false, "A valid file ID is required", nil)
 		return
 	}
-
+	var fileDetails models.PartialUserFileDetails
+	err = database.DbConfig.DB.QueryRowContext(r.Context(), queries.CheckFileExist(), userId, request.Id).Scan(&fileDetails.ID, &fileDetails.FileName, &fileDetails.FileLocation)
+	if errors.Is(err, sql.ErrNoRows) {
+		models.JSONResponse(w, http.StatusNotFound, false, "Requested file doesn't exist", nil)
+		return
+	}
+	if err != nil {
+		log.Printf("Look up file for deletion: %v", err)
+		models.JSONResponse(w, http.StatusInternalServerError, false, "Could not look up the file", nil)
+		return
+	}
 	err = maincontroller.DeleteFile(fileDetails)
 	if err != nil {
-		models.JSONResponse(w, http.StatusUnauthorized, false, "Error deleting the file", nil)
+		models.JSONResponse(w, http.StatusBadGateway, false, "Error deleting the file", nil)
 		return
 	}
 
-	_, err = database.DbConfig.DB.Exec(queries.RemoveFileEntry(), fileDetails.ID)
+	_, err = database.DbConfig.DB.ExecContext(r.Context(), queries.RemoveFileEntry(), fileDetails.ID, userId)
 	if err != nil {
-		models.JSONResponse(w, http.StatusConflict, false, "Error updating database", nil)
+		models.JSONResponse(w, http.StatusInternalServerError, false, "Could not remove file metadata. Please retry.", nil)
 		return
 	}
 
-	models.JSONResponse(w, http.StatusContinue, true, "File deleted successfully!", nil)
+	models.JSONResponse(w, http.StatusOK, true, "File deleted successfully!", nil)
 }

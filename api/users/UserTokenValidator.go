@@ -2,11 +2,9 @@ package users
 
 import (
 	"fmt"
-	"log"
 	"os"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/joho/godotenv"
 )
 
 type UserTokenClaims struct {
@@ -15,11 +13,10 @@ type UserTokenClaims struct {
 }
 
 func UserTokenValidator(token string) (string, bool, error) {
-	err := godotenv.Load()
-	if err != nil {
-		log.Fatal("Error loading .env file")
-	}
 	secret := []byte(os.Getenv("JWT_SIGNING_STRING"))
+	if len(secret) == 0 {
+		return "", false, fmt.Errorf("missing JWT signing key")
+	}
 
 	keyFunc := func(token *jwt.Token) (interface{}, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
