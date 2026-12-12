@@ -10,6 +10,7 @@ import (
 type FirebaseStorage struct {
 	FirebaseApp *firebase.App
 	Storage     *storage.Client
+	Bucket      *storage.BucketHandle
 }
 
 type FileDetails struct {

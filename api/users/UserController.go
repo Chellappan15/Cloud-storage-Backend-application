@@ -6,10 +6,11 @@ import (
 	"cloud-storage/queries"
 	"database/sql"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"log"
 	"net/http"
 
+	"github.com/go-sql-driver/mysql"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -33,9 +34,10 @@ func AddUser(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var id int
+	var existingHash string
 	err := database.DbConfig.DB.
 		QueryRow(queries.UserFind(), user.Email).
-		Scan(&id)
+		Scan(&id, &existingHash)
 
 	if err == nil {
 		models.JSONResponse(w, http.StatusConflict, false, "User already exists", nil)
@@ -63,6 +65,11 @@ func AddUser(w http.ResponseWriter, r *http.Request) {
 	)
 
 	if err != nil {
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+			models.JSONResponse(w, http.StatusConflict, false, "User already exists", nil)
+			return
+		}
 		log.Println(err)
 		models.JSONResponse(w, http.StatusInternalServerError, false, "Failed to create user", nil)
 		return
@@ -79,43 +86,6 @@ func AddUser(w http.ResponseWriter, r *http.Request) {
 		"email": user.Email,
 		"token": token,
 	})
-}
-
-func DeleteUser(w http.ResponseWriter, r *http.Request) {
-	var userID int
-	var user User
-
-	if r.Method != http.MethodDelete {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	req_err := json.NewDecoder(r.Body).Decode(&user)
-
-	if req_err != nil {
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
-		return
-	}
-
-	userExists := database.DbConfig.DB.QueryRow(queries.UserFind(), user.Email)
-	userExists.Scan(&userID)
-	if userExists.Err() == sql.ErrNoRows {
-		http.Error(w, "User not found", http.StatusNotFound)
-		return
-	} else if userExists.Err() != nil {
-		log.Println("Error checking user existence: ", userExists.Err())
-		http.Error(w, "Database error", http.StatusInternalServerError)
-		return
-	}
-
-	_, err := database.DbConfig.DB.Exec(queries.DeleteUser(), userID)
-	if err != nil {
-		log.Println("Error deleting user: ", err)
-		http.Error(w, "Failed to delete user", http.StatusInternalServerError)
-		return
-	}
-
-	w.WriteHeader(http.StatusOK)
-	fmt.Fprintf(w, "User deleted successfully")
 }
 
 func LoginUser(w http.ResponseWriter, r *http.Request) {

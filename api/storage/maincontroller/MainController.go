@@ -14,7 +14,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/storage"
@@ -31,7 +34,7 @@ func FileUpload(fileDetails models.FileDetails) (bool, error) {
 	}
 
 	objectKey := fmt.Sprintf("users/%d/%s", userDetails.ID, rand.Text())
-	bucket := firebaseStorageInitializer.FirebaseStorageInstance.Storage.Bucket("cloud-storage-27705.firebasestorage.app")
+	bucket := firebaseStorageInitializer.FirebaseStorageInstance.Bucket
 	object := bucket.Object(objectKey)
 
 	uploadContext, cancelUpload := context.WithCancel(context.Background())
@@ -94,7 +97,6 @@ func FileUpload(fileDetails models.FileDetails) (bool, error) {
 
 // Continuation of file upload function to mysql storage
 func UpdateDatabase(data models.FileUploadDetails) (bool, error) {
-	url, _ := GenerateSignedURL(data.CloudObject)
 	file_size := models.FileSizeMB(data.FileSize)
 	_, err := database.DbConfig.DB.Exec(
 		queries.FileUploadQuery(),
@@ -103,7 +105,7 @@ func UpdateDatabase(data models.FileUploadDetails) (bool, error) {
 		data.CloudObject,
 		data.FileType,
 		file_size,
-		url,
+		"", // Keep the existing schema compatible. Download URLs are generated on demand.
 	)
 	if err != nil {
 		return false, err
@@ -111,26 +113,24 @@ func UpdateDatabase(data models.FileUploadDetails) (bool, error) {
 	return true, nil
 }
 
-// Function to get a SignedURL
-func GenerateSignedURL(cloud_object string) (string, string) {
-	// ctx := context.Background()
-	url, err := firebaseStorageInitializer.FirebaseStorageInstance.Storage.Bucket("cloud-storage-27705.firebasestorage.app").SignedURL(
-		cloud_object,
+func GenerateDownloadURL(file models.PartialUserFileDetails) (string, error) {
+	filename := strings.NewReplacer("\r", "_", "\n", "_").Replace(file.FileName)
+	return firebaseStorageInitializer.FirebaseStorageInstance.Bucket.SignedURL(
+		file.FileLocation,
 		&storage.SignedURLOptions{
 			Scheme:  storage.SigningSchemeV4,
 			Method:  "GET",
-			Expires: time.Now().Add(60 * time.Minute),
+			Expires: time.Now().Add(5 * time.Minute),
+			QueryParameters: url.Values{
+				"response-content-disposition": {mime.FormatMediaType("attachment", map[string]string{"filename": filename})},
+			},
 		},
 	)
-	if err != nil {
-		return "", "Error creating a url"
-	}
-	return url, ""
 }
 
 // Function to delete a file from firebase
 func DeleteFile(details models.PartialUserFileDetails) error {
-	err := firebaseStorageInitializer.FirebaseStorageInstance.Storage.Bucket("cloud-storage-27705.firebasestorage.app").Object(details.FileLocation).Delete(context.Background())
+	err := firebaseStorageInitializer.FirebaseStorageInstance.Bucket.Object(details.FileLocation).Delete(context.Background())
 	if errors.Is(err, storage.ErrObjectNotExist) {
 		return nil
 	}
@@ -142,7 +142,7 @@ func FolderCreation(w http.ResponseWriter, r *http.Request) {
 	// Authenticate user
 	auth_token := r.Header.Get("auth-token")
 	if auth_token == "" {
-		models.JSONResponse(w, http.StatusNoContent, false, "Please login to authenticate yourself", nil)
+		models.JSONResponse(w, http.StatusUnauthorized, false, "Please login to authenticate yourself", nil)
 		return
 	}
 	userMail, authenticateUser, token_err := users.UserTokenValidator(r.Header.Get("auth-token"))
@@ -266,7 +266,7 @@ func FolderCreation(w http.ResponseWriter, r *http.Request) {
 func FetchDetails(w http.ResponseWriter, r *http.Request) {
 	auth_token := r.Header.Get("auth-token")
 	if auth_token == "" {
-		models.JSONResponse(w, http.StatusNoContent, false, "Please login to authenticate yourself", nil)
+		models.JSONResponse(w, http.StatusUnauthorized, false, "Please login to authenticate yourself", nil)
 		return
 	}
 	userMail, authenticateUser, token_err := users.UserTokenValidator(r.Header.Get("auth-token"))
@@ -295,7 +295,7 @@ func FetchDetails(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Files list of the user
-	var fileDetails []models.UserFilesDetails
+	fileDetails := []models.UserFilesDetails{}
 	rows, err := database.DbConfig.DB.Query(queries.UserFiles(), id)
 	if err != nil {
 		models.JSONResponse(
@@ -335,7 +335,7 @@ func FetchDetails(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Folder list of the user
-	var folderDetails []models.UserFolderDetails
+	folderDetails := []models.UserFolderDetails{}
 	folderRows, err := database.DbConfig.DB.Query(queries.UserFolders(), id)
 	if err != nil {
 		models.JSONResponse(

@@ -20,8 +20,14 @@ func ConnectToDB() {
 	cfg.User = os.Getenv("DBUSER")
 	cfg.Passwd = os.Getenv("DBPASS")
 	cfg.Net = "tcp"
-	cfg.Addr = "localhost:3306"
-	cfg.DBName = "cloud_storage"
+	cfg.Addr = os.Getenv("DB_ADDR")
+	if cfg.Addr == "" {
+		cfg.Addr = "localhost:3306"
+	}
+	cfg.DBName = os.Getenv("DB_NAME")
+	if cfg.DBName == "" {
+		cfg.DBName = "cloud_storage"
+	}
 
 	fmt.Println("Connecting to database...")
 	dbError := error(nil)

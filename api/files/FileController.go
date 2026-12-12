@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -81,6 +82,43 @@ func FileUploadHandler(w http.ResponseWriter, r *http.Request) {
 		log.Println(err)
 		models.JSONResponse(w, http.StatusBadRequest, false, "Invalid request", nil)
 	}
+}
+
+func FileDownloadHandler(w http.ResponseWriter, r *http.Request) {
+	userEmail, valid, err := users.UserTokenValidator(r.Header.Get("auth-token"))
+	if err != nil || !valid || userEmail == "" {
+		models.JSONResponse(w, http.StatusUnauthorized, false, "Please sign in again", nil)
+		return
+	}
+
+	id, err := strconv.Atoi(r.PathValue("id"))
+	if err != nil || id <= 0 {
+		models.JSONResponse(w, http.StatusBadRequest, false, "A valid file ID is required", nil)
+		return
+	}
+
+	var file models.PartialUserFileDetails
+	err = database.DbConfig.DB.QueryRowContext(r.Context(), queries.OwnedFileForDownload(), userEmail, id).
+		Scan(&file.FileName, &file.FileLocation)
+	if errors.Is(err, sql.ErrNoRows) {
+		models.JSONResponse(w, http.StatusNotFound, false, "File not found", nil)
+		return
+	}
+	if err != nil {
+		log.Printf("Look up file for download: %v", err)
+		models.JSONResponse(w, http.StatusInternalServerError, false, "Could not look up the file", nil)
+		return
+	}
+
+	downloadURL, err := maincontroller.GenerateDownloadURL(file)
+	if err != nil {
+		log.Printf("Sign file download: %v", err)
+		models.JSONResponse(w, http.StatusBadGateway, false, "Could not create a download link", nil)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	models.JSONResponse(w, http.StatusOK, true, "Download link created", map[string]string{"url": downloadURL})
 }
 
 func FileAccessHandler(w http.ResponseWriter, r *http.Request) {

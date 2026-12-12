@@ -12,10 +12,6 @@ func BulkUserFindQuery() string {
 	return "SELECT id FROM USERS WHERE email in (?, ?)"
 }
 
-func DeleteUser() string {
-	return "DELETE FROM Users WHERE id = ?"
-}
-
 func UserDetailFind() string {
 	return "SELECT name, email, id FROM users where email = ?"
 }

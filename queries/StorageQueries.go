@@ -14,7 +14,7 @@ func FileAccessQuery() string {
 }
 
 func FolderPresentCheckQuery() string {
-	return "SELECT f.id FROM FOLDERS f JOIN Users u ON f.created_by = u.id WHERE u.email = ? AND f.folder_name = ?"
+	return "SELECT f.id FROM FOLDERS f JOIN users u ON f.created_by = u.id WHERE u.email = ? AND f.folder_name = ?"
 }
 
 func FolderCreationQuery() string {
@@ -31,6 +31,13 @@ func UserFolders() string {
 
 func CheckFileExist() string {
 	return "SELECT f.id, f.file_name, f.file_location FROM UPLOADED_DATA AS f WHERE f.uploaded_by = ? and f.id = ?"
+}
+
+func OwnedFileForDownload() string {
+	return `SELECT f.file_name, f.file_location
+		FROM UPLOADED_DATA AS f
+		JOIN users AS owner ON f.uploaded_by = owner.id
+		WHERE owner.email = ? AND f.id = ?`
 }
 
 func CheckFileExistUsingFilePath() string {

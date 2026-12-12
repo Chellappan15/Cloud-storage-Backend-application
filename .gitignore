@@ -1,0 +1,7 @@
+/temp/
+/tmp/
+/.air.toml
+/.env
+/.env.*
+!/.env.example
+**/*firebase-adminsdk*.json
